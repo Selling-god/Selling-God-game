@@ -1,0 +1,57 @@
+{
+  "note": "Snapshot frames only, original no-context compression threshold 1024; excludes FX, chat, asset and TCP/TLS overhead.",
+  "scenarios": [
+    {
+      "name": "town idle",
+      "players": 1,
+      "seconds": 30,
+      "frames": 300,
+      "baselineBytes": 266496,
+      "optimizedBytes": 101711,
+      "reductionPct": 61.8,
+      "baselineMBPerPlayerHour": 31.98,
+      "optimizedMBPerPlayerHour": 12.21,
+      "encodeMsPerFrame": 0.092,
+      "decodeMsPerFrame": 0.087
+    },
+    {
+      "name": "forest active movement and attacks",
+      "players": 4,
+      "seconds": 30,
+      "frames": 1200,
+      "baselineBytes": 2167667,
+      "optimizedBytes": 803088,
+      "reductionPct": 63,
+      "baselineMBPerPlayerHour": 65.03,
+      "optimizedMBPerPlayerHour": 24.09,
+      "encodeMsPerFrame": 0.269,
+      "decodeMsPerFrame": 0.263
+    },
+    {
+      "name": "forest active movement and attacks",
+      "players": 12,
+      "seconds": 30,
+      "frames": 3600,
+      "baselineBytes": 7134223,
+      "optimizedBytes": 2608464,
+      "reductionPct": 63.4,
+      "baselineMBPerPlayerHour": 71.34,
+      "optimizedMBPerPlayerHour": 26.08,
+      "encodeMsPerFrame": 0.294,
+      "decodeMsPerFrame": 0.295
+    },
+    {
+      "name": "large field 24 players",
+      "players": 24,
+      "seconds": 30,
+      "frames": 7200,
+      "baselineBytes": 12679294,
+      "optimizedBytes": 4814096,
+      "reductionPct": 62,
+      "baselineMBPerPlayerHour": 63.4,
+      "optimizedMBPerPlayerHour": 24.07,
+      "encodeMsPerFrame": 0.274,
+      "decodeMsPerFrame": 0.266
+    }
+  ]
+}
