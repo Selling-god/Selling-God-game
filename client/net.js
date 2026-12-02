@@ -1,3 +1,5 @@
+import {StateDecoder} from '../shared/state-delta.js';
+
 export class Auth {
   constructor(config){
     this.url=config.supabaseUrl;this.key=config.supabaseKey;this.session=null;this.refreshing=null;
@@ -82,14 +84,20 @@ export class Network {
       const auth=await this.authProvider();
       const ws=new WebSocket(`${location.protocol==='https:'?'wss':'ws'}://${location.host}/socket`);
       this.ws=ws;
-      ws.onopen=()=>ws.send(JSON.stringify({event:'auth',data:auth}));
+      const decoder=new StateDecoder();
+      ws.onopen=()=>ws.send(JSON.stringify({event:'auth',data:{...auth,stateDelta:1}}));
       ws.onmessage=ev=>{
+        if(this.ws!==ws)return;
         this.bytes+=typeof ev.data==='string'?ev.data.length:0;
         let msg;try{msg=JSON.parse(ev.data);}catch{return;}
         if(msg.ack!==undefined){
           const p=this.pending.get(msg.ack);if(p){clearTimeout(p.timer);p.resolve(msg.data);this.pending.delete(msg.ack);}return;
         }
         if(msg.event==='connected'){this.connected=true;this.attempts=0;this.dispatch('connect',msg.data);}
+        else if(msg.event==='stateFrame'){
+          try{this.dispatch('state',decoder.accept(msg.data));}
+          catch{ws.close(4002,'State baseline lost');}
+        }
         else if(msg.event==='connect_error'){this.dispatch('connect_error',msg.data);this.stopped=true;}
         else this.dispatch(msg.event,msg.data);
       };
