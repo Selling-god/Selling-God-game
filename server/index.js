@@ -1,11 +1,12 @@
 import http from 'node:http';
-import fs from 'node:fs';
 import fsp from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { WireServer } from './wire.js';
 import { Game, newCharacter, serialize } from './game.js';
 import { CharacterStore } from './store.js';
+import { StateEncoder } from './state-stream.js';
+import { serveStatic } from './static.js';
 import { CLASSES, VERSION } from '../shared/content.js';
 const root=path.dirname(path.dirname(fileURLToPath(import.meta.url)));
 try{process.loadEnvFile(path.join(root,'.env'));}catch(e){if(e.code!=='ENOENT')console.warn('Check your .env file');}
@@ -57,9 +58,7 @@ const server=http.createServer(async(req,res)=>{
     if(!file.startsWith(distRoot+path.sep))return json(res,403,{error:'Forbidden'});
     const stat=await fsp.stat(file);
     if(!stat.isFile())return json(res,404,{error:'Not found'});
-    res.writeHead(200,{'Content-Type':types[path.extname(file)]||'application/octet-stream','Content-Length':stat.size,'Cache-Control':file.endsWith('.png')?'public, max-age=3600':'no-cache'});
-    if(req.method==='HEAD')return res.end();
-    fs.createReadStream(file).on('error',()=>res.destroy()).pipe(res);
+    await serveStatic(req,res,file,stat,types[path.extname(file)]||'application/octet-stream');
   }catch(e){if(!res.headersSent)json(res,e.code==='ENOENT'?404:503,{error:e.code==='ENOENT'?'Not found':'서버 요청을 처리하지 못했습니다.'});else res.end();}
 });
 const io=new WireServer(server,{
@@ -80,6 +79,20 @@ const game=new Game({
     }
   }
 });
+function sendState(socket,p,full=false,force=false){
+  if(!socket.connected||(!force&&!socket.volatile.canEmit()))return false;
+  const previousEventsAt=p.lastEventsAt;
+  const snapshot=game.snapshot(p,full);
+  const encoder=socket.data.stateEncoder;
+  const prepared=encoder?.prepare(snapshot,{force});
+  const event=encoder?'stateFrame':'state',data=prepared?.frame||snapshot;
+  const delivered=force?(socket.emit(event,data),true):socket.volatile.emit(event,data);
+  if(delivered){
+    if(prepared)encoder.commit(prepared);
+    if(full)socket.data.sentRevision=p.revision;
+  }else p.lastEventsAt=previousEventsAt;
+  return delivered;
+}
 async function persist(p){
   if(!p)return;
   const snapshot=serialize(p),storyStamp=p.storySaveStamp||0;
@@ -126,17 +139,19 @@ io.on('connection',async(socket)=>{
   const id=socket.data.user.id,previous=sockets.get(id);
   if(previous&&previous.id!==socket.id){previous.emit('replaced',{message:'다른 창에서 같은 계정으로 접속했습니다.'});previous.disconnect(true);}
   sockets.set(id,socket);
+  // Negotiate explicitly: cached/older clients still receive legacy full states.
+  if(socket.handshake.auth.stateDelta===1&&process.env.STATE_DELTA!=='false')socket.data.stateEncoder=new StateEncoder();
   let state;
   try{
     const existing=game.players.get(id);
     if(existing){
       existing.active=true;existing.input={x:0,y:0};existing.path=[];existing.inputSeq=0;existing.motionId=(existing.motionId||0)+1;
       socket.emit('welcome',{existing:true,profile:game.privatePlayer(existing),local:devGuest});
-      socket.emit('state',game.snapshot(existing,true));
+      sendState(socket,existing,true,true);
     }else{
       state=await store.load(id);
       if(!socket.connected)return;
-      if(state){const p=game.addPlayer(state);socket.emit('welcome',{existing:true,profile:game.privatePlayer(p),local:devGuest});socket.emit('state',game.snapshot(p,true));}
+      if(state){const p=game.addPlayer(state);socket.emit('welcome',{existing:true,profile:game.privatePlayer(p),local:devGuest});sendState(socket,p,true,true);}
       else socket.emit('welcome',{existing:false,local:devGuest});
     }
   }catch(e){socket.emit('fatal',{message:e.message});}
@@ -155,7 +170,7 @@ io.on('connection',async(socket)=>{
       if(!socket.connected)return;
       const p=game.addPlayer(state);
       socket.emit('welcome',{existing:true,profile:game.privatePlayer(p),local:devGuest});
-      socket.emit('state',game.snapshot(p,true));
+      sendState(socket,p,true,true);
       ack({ok:true});
       game.toast(p,'별여울에 오신 것을 환영합니다. 리아에게 첫 의뢰를 받고, 마을 남쪽 스승에게 F로 말을 걸어 전직 이야기를 시작하세요. V는 전승, M은 지도입니다.','success');
     }catch(e){ack({ok:false,error:e.message});}finally{joining.delete(id);}
@@ -221,8 +236,7 @@ const snapshotter=setInterval(()=>{
   for(const[id,socket]of sockets){
     const p=game.players.get(id);if(!p?.active)continue;
     const full=socket.data.sentRevision!==p.revision;
-    const delivered=socket.volatile.emit('state',game.snapshot(p,full));
-    if(full&&delivered)socket.data.sentRevision=p.revision;
+    sendState(socket,p,full);
   }
 },Math.round(1000/snapshotHz));
 const saver=setInterval(()=>{

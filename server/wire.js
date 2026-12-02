@@ -7,7 +7,8 @@ class Peer {
   constructor(ws,req,auth){
     this.ws=ws;this.id=randomUUID();this.data={};this.handlers=new Map();this.connected=true;
     this.handshake={auth,address:req.socket.remoteAddress,headers:req.headers};
-    this.volatile={emit:(event,data)=>{if(ws.bufferedAmount<128000&&ws.readyState===WebSocket.OPEN){this.emit(event,data);return true;}return false;}};
+    const canEmit=()=>ws.bufferedAmount<128000&&ws.readyState===WebSocket.OPEN;
+    this.volatile={canEmit,emit:(event,data)=>{if(canEmit()){this.emit(event,data);return true;}return false;}};
     ws.on('message',(raw,binary)=>{
       if(binary)return ws.close(1003,'Text only');
       let m;try{m=JSON.parse(raw.toString());}catch{return ws.close(1007,'Bad JSON');}

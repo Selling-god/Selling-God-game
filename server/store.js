@@ -1,11 +1,12 @@
 import fs from 'node:fs/promises';
 import path from 'node:path';
+import {createHash} from 'node:crypto';
 
 export class CharacterStore {
   constructor({url,key,local=false,dir='.local-data'}={}){
     this.url=(url||'').replace(/\/$/,'');this.key=key||'';
     this.online=Boolean(this.url&&this.key);this.local=local&&!this.online;
-    this.dir=dir;this.queues=new Map();this.errors=0;this.latestSaved=new Map();
+    this.dir=dir;this.queues=new Map();this.errors=0;this.latestSaved=new Map();this.saveTails=new Map();this.savedContent=new Map();
   }
   async request(route,{method='GET',body,token,headers={}}={}){
     const h={apikey:this.key,'Content-Type':'application/json',...headers};
@@ -25,6 +26,8 @@ export class CharacterStore {
     }catch{throw new Error('로그인이 만료되었거나 인증 서버에 연결하지 못했습니다. 다시 접속해 주세요.');}
   }
   async load(id){
+    // A fresh database read invalidates our last-written content cache.
+    this.savedContent.delete(id);
     if(this.online){
       const rows=await this.request(`/rest/v1/starfall_characters?select=state,revision&user_id=eq.${encodeURIComponent(id)}&limit=1`);
       return rows?.[0]?{...rows[0].state,revision:rows[0].revision}:null;
@@ -47,26 +50,34 @@ export class CharacterStore {
     return true;
   }
   save(state){
-    const copy=JSON.parse(JSON.stringify(state)),id=copy.id;
+    const encoded=JSON.stringify(state),copy=JSON.parse(encoded),id=copy.id;
+    const digest=createHash('sha256').update(encoded).digest('base64url');
+    const tail=this.saveTails.get(id);
+    if(tail?.digest===digest)return tail.promise;
     const previous=this.queues.get(id)||Promise.resolve();
     const next=previous.catch(()=>{}).then(async()=>{
       if(Number(copy.revision||0)<Number(this.latestSaved.get(id)||0))return;
+      // Same revision can contain changed coordinates/play time. Compare the
+      // entire serialized save, not just its revision. Only skip after success.
+      if(this.savedContent.get(id)===digest)return;
       if(this.online){
         try{
           await this.request('/rest/v1/starfall_characters?on_conflict=user_id',{
             method:'POST',headers:{Prefer:'resolution=merge-duplicates,return=minimal'},
             body:{user_id:id,name:copy.name,class_id:copy.classId,level:copy.level,state:copy,revision:copy.revision||0,updated_at:new Date().toISOString()}
           });
-        }catch(e){this.errors++;throw e;}
+        }catch(e){this.savedContent.delete(id);this.errors++;throw e;}
       }else if(this.local){
         await fs.mkdir(this.dir,{recursive:true});
         const f=path.join(this.dir,id+'.json'),tmp=f+'.tmp';
         await fs.writeFile(tmp,JSON.stringify(copy));await fs.rename(tmp,f);
       }else throw new Error('저장소 미설정');
       this.latestSaved.set(id,Math.max(this.latestSaved.get(id)||0,copy.revision||0));
+      this.savedContent.delete(id);this.savedContent.set(id,digest);
+      if(this.savedContent.size>256)this.savedContent.delete(this.savedContent.keys().next().value);
     });
-    this.queues.set(id,next);
-    next.finally(()=>{if(this.queues.get(id)===next)this.queues.delete(id);}).catch(()=>{});
+    this.queues.set(id,next);this.saveTails.set(id,{digest,promise:next});
+    next.finally(()=>{if(this.queues.get(id)===next)this.queues.delete(id);if(this.saveTails.get(id)?.promise===next)this.saveTails.delete(id);}).catch(()=>{});
     return next;
   }
   async leaderboard(){
